@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kaze – Kiếm sĩ gió (Three.js)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1020; font-family: system-ui, sans-serif; }
+  #info {
+    position: fixed; left: 16px; top: 16px; color: #e8f1ff;
+    background: rgba(10, 16, 32, .6); padding: 12px 16px; border-radius: 12px;
+    backdrop-filter: blur(6px); line-height: 1.5; font-size: 14px;
+  }
+  #info h1 { margin: 0 0 4px; font-size: 18px; }
+  button {
+    margin-top: 8px; margin-right: 6px; background: #2bb3a3; border: 0; color: #fff;
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600;
+  }
+  button:hover { background: #33c9b7; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info">
+  <h1>🍃 Kaze – Kiếm sĩ gió</h1>
+  Nhân vật anime nguyên bản dựng bằng Three.js<br/>
+  Kéo chuột: xoay · Cuộn: phóng to/thu nhỏ<br/>
+  Phím <b>R</b>: rút/tra kiếm · <b>Space</b>: chém<br/>
+  <button id="drawBtn">⚔️ Rút kiếm</button>
+  <button id="slashBtn">💥 Chém</button><br/>
+  <button id="waveBtn">👋 Vẫy tay</button>
+  <button id="spinBtn">🔄 Tự xoay</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------- Renderer / Scene / Camera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+{
+  const c = document.createElement('canvas'); c.width = 2; c.height = 256;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, '#0f1a3a'); grd.addColorStop(0.55, '#3a5a8a'); grd.addColorStop(1, '#f0b38a');
+  g.fillStyle = grd; g.fillRect(0, 0, 2, 256);
+  const bg = new THREE.CanvasTexture(c); bg.colorSpace = THREE.SRGBColorSpace;
+  scene.background = bg;
+}
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 2.2, 7);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.5, 0);
+controls.enableDamping = true;
+controls.minDistance = 3; controls.maxDistance = 14;
+controls.maxPolarAngle = Math.PI * 0.495;
+
+// ---------- Lights ----------
+scene.add(new THREE.HemisphereLight(0xbfdfff, 0x2a1f3a, 0.9));
+const sun = new THREE.DirectionalLight(0xfff1dd, 1.6);
+sun.position.set(4, 8, 5); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5 });
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0x66ccff, 0.9);
+rim.position.set(-4, 3, -5); scene.add(rim);
+
+// Moon
+const moon = new THREE.Mesh(new THREE.SphereGeometry(1.2, 32, 16), new THREE.MeshBasicMaterial({ color: 0xfff3d6 }));
+moon.position.set(-7, 8, -18); scene.add(moon);
+
+// ---------- Toon materials ----------
+const gradientMap = new THREE.DataTexture(new Uint8Array([80, 160, 255]), 3, 1, THREE.RedFormat);
+gradientMap.minFilter = gradientMap.magFilter = THREE.NearestFilter;
+gradientMap.needsUpdate = true;
+const toon = (color, extra = {}) => new THREE.MeshToonMaterial({ color, gradientMap, ...extra });
+const outlineMat = new THREE.MeshBasicMaterial({ color: 0x111122, side: THREE.BackSide });
+
+function part(geo, mat, { outline = true, thickness = 1.04 } = {}) {
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = true; m.receiveShadow = true;
+  if (outline) {
+    const o = new THREE.Mesh(geo, outlineMat);
+    o.scale.setScalar(thickness);
+    m.add(o);
+  }
+  return m;
+}
+
+// Ground
+const ground = new THREE.Mesh(new THREE.CircleGeometry(6, 64), toon(0x2f4a3a));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+// Coat wave pattern texture
+function waveTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1f8f8a'; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = '#7fe0d2'; g.lineWidth = 6;
+  for (let row = 0; row < 8; row++) {
+    g.beginPath();
+    for (let x = 0; x <= 256; x += 4) {
+      const y = row * 32 + 16 + Math.sin((x / 256) * Math.PI * 4) * 8;
+      x === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2, 1);
+  return t;
+}
+
+// ---------- Character ----------
+const C = {
+  skin: 0xffd9bf, hair: 0xdfe8f5, coat: 0x1f8f8a, shirt: 0xf4f1ea, pants: 0x27304a,
+  scarf: 0xd8433b, belt: 0x3a2a1e, eye: 0x2fc2b0, band: 0x1d2a55,
+};
+const hero = new THREE.Group(); scene.add(hero);
+
+// Legs & feet
+const legGeo = new THREE.CylinderGeometry(0.17, 0.22, 0.85, 16);
+for (const s of [-1, 1]) {
+  const leg = part(legGeo, toon(C.pants)); leg.position.set(0.17 * s, 0.52, 0); hero.add(leg);
+  const foot = part(new THREE.BoxGeometry(0.24, 0.12, 0.36), toon(0x1b1b24));
+  foot.position.set(0.17 * s, 0.06, 0.05); hero.add(foot);
+}
+
+// Torso group
+const torso = new THREE.Group(); torso.position.y = 0.95; hero.add(torso);
+const shirt = part(new THREE.CylinderGeometry(0.3, 0.36, 0.75, 20), toon(C.shirt));
+shirt.position.y = 0.375; torso.add(shirt);
+const coat = part(
+  new THREE.CylinderGeometry(0.34, 0.46, 0.8, 32, 1, true, 0.35, Math.PI * 2 - 0.7),
+  toon(0xffffff, { map: waveTexture(), side: THREE.DoubleSide }), { outline: false });
+coat.position.y = 0.35; torso.add(coat);
+const belt = part(new THREE.CylinderGeometry(0.37, 0.37, 0.1, 24), toon(C.belt));
+belt.position.y = 0.1; torso.add(belt);
+
+// Scarf
+const scarfMat = toon(C.scarf);
+const scarf = part(new THREE.TorusGeometry(0.3, 0.08, 12, 24), scarfMat);
+scarf.rotation.x = Math.PI / 2; scarf.position.y = 0.78; torso.add(scarf);
+function makeTail(parent, pos, mat, w, segLen) {
+  const p1 = new THREE.Group(); p1.position.copy(pos); parent.add(p1);
+  const s1 = part(new THREE.BoxGeometry(w, segLen, 0.04), mat); s1.position.y = -segLen / 2; p1.add(s1);
+  const p2 = new THREE.Group(); p2.position.y = -segLen; p1.add(p2);
+  const s2 = part(new THREE.BoxGeometry(w * 0.9, segLen, 0.04), mat); s2.position.y = -segLen / 2; p2.add(s2);
+  return [p1, p2];
+}
+const scarfTails = [
+  makeTail(torso, new THREE.Vector3(0.08, 0.76, -0.32), scarfMat, 0.16, 0.3),
+  makeTail(torso, new THREE.Vector3(-0.06, 0.74, -0.32), scarfMat, 0.14, 0.26),
+];
+
+// Arms
+function makeArm(side) {
+  const pivot = new THREE.Group(); pivot.position.set(0.42 * side, 0.68, 0); torso.add(pivot);
+  const arm = part(new THREE.CylinderGeometry(0.09, 0.12, 0.6, 12), toon(C.coat));
+  arm.position.y = -0.3; pivot.add(arm);
+  const hand = part(new THREE.SphereGeometry(0.1, 16, 12), toon(C.skin));
+  hand.position.y = -0.64; pivot.add(hand);
+  pivot.rotation.z = 0.15 * side;
+  return pivot;
+}
+const leftArm = makeArm(1);   // character's left (viewer's right)
+const rightArm = makeArm(-1);
+
+// Sword at left hip
+const sword = new THREE.Group();
+sword.position.set(0.4, 0.12, 0.05);
+sword.rotation.set(1.1, 0, -0.2);
+torso.add(sword);
+const scabbard = part(new THREE.CylinderGeometry(0.045, 0.035, 1.1, 12), toon(0x15151c));
+scabbard.position.y = -0.55; sword.add(scabbard);
+function makeHilt() {
+  const g = new THREE.Group();
+  g.add(part(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 16), toon(0xc9a24a)));
+  const grip = part(new THREE.CylinderGeometry(0.035, 0.035, 0.32, 10), toon(0x2a5bd7));
+  grip.position.y = 0.17; g.add(grip);
+  const pommel = part(new THREE.SphereGeometry(0.045, 10, 8), toon(0xc9a24a));
+  pommel.position.y = 0.34; g.add(pommel);
+  return g;
+}
+const sheathedHilt = makeHilt(); sword.add(sheathedHilt);
+
+// Katana held in right hand (hidden until drawn)
+const bladeMat = toon(0xe6f4ff, { emissive: 0x3fd6ff, emissiveIntensity: 0.25 });
+const katana = new THREE.Group();
+katana.position.y = -0.64;          // at the hand
+katana.rotation.x = Math.PI / 2;    // blade points forward from the fist
+rightArm.add(katana);
+{
+  const kat = new THREE.Group(); kat.position.y = 0.17; katana.add(kat);
+  const h = makeHilt(); h.rotation.x = Math.PI; kat.add(h);   // grip below the guard
+  const blade = part(new THREE.BoxGeometry(0.03, 1.2, 0.07), bladeMat, { thickness: 1.03 });
+  blade.position.y = 0.63; kat.add(blade);
+  const tip = part(new THREE.ConeGeometry(0.05, 0.14, 4), bladeMat);
+  tip.scale.set(0.4, 1, 1); tip.position.y = 1.3; kat.add(tip);
+}
+katana.visible = false;
+
+// Neck & head
+const neck = part(new THREE.CylinderGeometry(0.1, 0.11, 0.2, 12), toon(C.skin), { outline: false });
+neck.position.y = 0.85; torso.add(neck);
+
+const head = new THREE.Group(); head.position.y = 1.27; torso.add(head);
+const skull = part(new THREE.SphereGeometry(0.5, 32, 24), toon(C.skin));
+skull.scale.set(1, 0.95, 0.95); head.add(skull);
+for (const s of [-1, 1]) {
+  const ear = part(new THREE.SphereGeometry(0.08, 12, 10), toon(C.skin));
+  ear.scale.set(0.6, 1, 0.8); ear.position.set(0.48 * s, -0.05, 0); head.add(ear);
+}
+
+// Eyes
+const eyes = [];
+for (const s of [-1, 1]) {
+  const eye = new THREE.Group();
+  eye.position.set(0.19 * s, -0.05, 0.43); eye.rotation.y = s * 0.35; head.add(eye);
+  const white = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  white.scale.set(0.9, 1.25, 0.35); eye.add(white);
+  const iris = new THREE.Mesh(new THREE.SphereGeometry(0.085, 20, 16), new THREE.MeshBasicMaterial({ color: C.eye }));
+  iris.scale.set(0.85, 1.15, 0.3); iris.position.set(0, -0.01, 0.025); eye.add(iris);
+  const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), new THREE.MeshBasicMaterial({ color: 0x0c2a33 }));
+  pupil.scale.set(0.8, 1.1, 0.3); pupil.position.set(0, -0.01, 0.04); eye.add(pupil);
+  const hl = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  hl.position.set(0.03, 0.04, 0.06); eye.add(hl);
+  const lash = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.035, 0.04), new THREE.MeshBasicMaterial({ color: 0x1a1a24 }));
+  lash.position.set(0, 0.13, 0.03); lash.rotation.z = -s * 0.15; eye.add(lash);
+  eyes.push(eye);
+
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.03), new THREE.MeshBasicMaterial({ color: 0x8a94a8 }));
+  brow.position.set(0.19 * s, 0.17, 0.45); brow.rotation.set(0, s * 0.35, s * 0.12); head.add(brow);
+
+  const blush = new THREE.Mesh(new THREE.CircleGeometry(0.06, 16),
+    new THREE.MeshBasicMaterial({ color: 0xff8fa0, transparent: true, opacity: 0.5 }));
+  blush.scale.set(1.3, 0.7, 1); blush.position.set(0.3 * s, -0.17, 0.35); blush.rotation.y = s * 0.6; head.add(blush);
+}
+const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 8, 16, Math.PI), new THREE.MeshBasicMaterial({ color: 0x5a2a2a }));
+mouth.rotation.z = Math.PI; mouth.position.set(0, -0.25, 0.41); head.add(mouth);
+
+// Hair
+const hairMat = toon(C.hair);
+const hair = new THREE.Group(); head.add(hair);
+const cap = part(new THREE.SphereGeometry(0.54, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
+cap.rotation.x = -0.6; cap.position.set(0, 0.04, -0.03); hair.add(cap);
+
+const UP = new THREE.Vector3(0, 1, 0);
+function spike(base, dir, len, r) {
+  dir = dir.clone().normalize();
+  const m = part(new THREE.ConeGeometry(r, len, 6), hairMat, { thickness: 1.07 });
+  m.quaternion.setFromUnitVectors(UP, dir);
+  m.position.copy(base).addScaledVector(dir, len * 0.4);
+  hair.add(m);
+}
+// Wind-swept spikes around back & sides
+for (const ring of [{ el: 0.3, n: 5, len: 0.45 }, { el: 0.8, n: 8, len: 0.55 }, { el: 1.3, n: 9, len: 0.5 }]) {
+  for (let j = 0; j < ring.n; j++) {
+    const az = -0.2 + (j / (ring.n - 1)) * (Math.PI + 0.4);
+    const d = new THREE.Vector3(Math.sin(ring.el) * Math.cos(az), Math.cos(ring.el), -Math.sin(ring.el) * Math.sin(az));
+    const base = d.clone().multiplyScalar(0.46).add(new THREE.Vector3(0, 0.04, -0.03));
+    spike(base, d.add(new THREE.Vector3(0, 0.25, -0.35)), ring.len * (0.9 + Math.random() * 0.2), 0.13);
+  }
+}
+// Cowlick
+spike(new THREE.Vector3(0.05, 0.5, 0.1), new THREE.Vector3(0.3, 1, 0.4), 0.4, 0.09);
+// Bangs
+for (const x of [-0.32, -0.16, 0, 0.16, 0.32]) {
+  const y = 0.32, z = Math.sqrt(Math.max(0.54 ** 2 - x * x - y * y, 0.01));
+  spike(new THREE.Vector3(x, y, z * 0.95), new THREE.Vector3(x * 0.6, -1, 0.5), x === 0 ? 0.34 : 0.3, 0.09);
+}
+for (const s of [-1, 1]) {
+  spike(new THREE.Vector3(0.42 * s, 0.15, 0.22), new THREE.Vector3(0.2 * s, -1, 0.2), 0.5, 0.1);
+}
+
+// Headband + ribbon tails
+const bandMat = toon(C.band);
+const band = part(new THREE.TorusGeometry(0.53, 0.04, 8, 40), bandMat);
+band.rotation.x = Math.PI / 2 - 0.3; band.position.y = 0.12; head.add(band);
+const ribbonTails = [
+  makeTail(head, new THREE.Vector3(0.05, -0.03, -0.52), bandMat, 0.08, 0.25),
+  makeTail(head, new THREE.Vector3(-0.05, -0.03, -0.52), bandMat, 0.08, 0.22),
+];
+
+// ---------- Falling leaves ----------
+const LEAF = 150;
+const leaves = new THREE.InstancedMesh(
+  new THREE.PlaneGeometry(0.09, 0.045),
+  new THREE.MeshBasicMaterial({ color: 0x8fe3c8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 }),
+  LEAF);
+scene.add(leaves);
+const rand = (a, b) => a + Math.random() * (b - a);
+const leafData = Array.from({ length: LEAF }, () => ({
+  p: new THREE.Vector3(rand(-8, 8), rand(0, 6), rand(-8, 8)),
+  r: new THREE.Euler(rand(0, 6), rand(0, 6), rand(0, 6)),
+  s: rand(0.6, 1.5), sp: rand(0.4, 1),
+}));
+const dummy = new THREE.Object3D();
+
+// ---------- Slash trail ----------
+const trailMat = new THREE.MeshBasicMaterial({
+  color: 0x7fefff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide, depthWrite: false });
+const trail = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.5, 48, 1, -0.4, Math.PI + 0.2), trailMat);
+trail.rotation.y = -Math.PI / 2;      // ring lies in the arm's swing plane
+trail.position.set(-0.48, 0.68, 0);
+torso.add(trail);
+const trail2Mat = trailMat.clone(); trail2Mat.color.set(0xffffff);
+trail.add(new THREE.Mesh(new THREE.RingGeometry(1.36, 1.5, 48, 1, -0.4, Math.PI + 0.2), trail2Mat));
+let trailLife = 0;
+let windBoost = 1;
+
+// ---------- Pose timeline ----------
+const pose = { rx: 0, rz: -0.15, lx: 0, lz: 0.15, ty: 0, hz: 0 };
+const REST  = { rx: 0, rz: -0.15, lx: 0, lz: 0.15, ty: 0, hz: 0 };
+const READY = { rx: -1.3, rz: -0.25, lx: -1.0, lz: -0.35, ty: 0, hz: 0 };
+const REACH = { rx: -0.3, rz: 1.0, lx: -0.4, lz: 0.35, ty: 0.35 };
+const ease = {
+  inOut: k => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2),
+  out: k => 1 - Math.pow(1 - k, 3),
+  in: k => k * k * k,
+};
+const queue = []; let cur = null;
+const busy = () => cur || queue.length;
+const play = (...steps) => queue.push(...steps);
+function updateActions(dt) {
+  if (!cur && queue.length) { cur = queue.shift(); cur.t = 0; cur.from = { ...pose }; cur.onStart?.(); }
+  if (!cur) return;
+  cur.t += dt;
+  const k = Math.min(cur.t / cur.dur, 1), e = (cur.ease || ease.inOut)(k);
+  for (const key in cur.to || {}) pose[key] = cur.from[key] + (cur.to[key] - cur.from[key]) * e;
+  if (k >= 1) { const done = cur; cur = null; done.onEnd?.(); }
+}
+
+const drawBtn = document.getElementById('drawBtn');
+let drawn = false;
+function setDrawn(v) {
+  drawn = v; sheathedHilt.visible = !v; katana.visible = v;
+  drawBtn.textContent = v ? '🗡️ Tra kiếm' : '⚔️ Rút kiếm';
+}
+function drawSword() {
+  play(
+    { dur: 0.35, to: REACH },                                            // reach for the hilt
+    { dur: 0.22, to: { rx: -1.1, rz: -0.7, ty: -0.25 }, ease: ease.out,   // pull out
+      onStart: () => { setDrawn(true); windBoost = 3; } },
+    { dur: 0.3, to: READY },                                             // ready stance
+  );
+}
+function sheathe() {
+  play({ dur: 0.35, to: REACH }, { dur: 0.35, to: REST, onStart: () => setDrawn(false) });
+}
+function slash() {
+  if (!drawn) drawSword();
+  play(
+    { dur: 0.28, to: { rx: -2.9, rz: -0.1, lx: -2.4, lz: -0.4, ty: 0.25, hz: -0.05 } }, // wind-up
+    { dur: 0.12, to: { rx: -0.35, rz: 0.25, lx: -0.4, lz: -0.3, ty: -0.3, hz: 0.35 }, ease: ease.in,
+      onStart: () => { trailLife = 1; windBoost = 6; } },                               // slash!
+    { dur: 0.2, to: {} },
+    { dur: 0.35, to: READY },
+  );
+}
+function wave() {
+  if (drawn) return;
+  const st = [{ dur: 0.3, to: { rz: -2.6, rx: 0 } }];
+  for (let i = 0; i < 6; i++) st.push({ dur: 0.14, to: { rz: i % 2 ? -2.3 : -2.9 } });
+  st.push({ dur: 0.35, to: { rz: -0.15 } });
+  play(...st);
+}
+const toggleDraw = () => { if (!busy()) drawn ? sheathe() : drawSword(); };
+const doSlash = () => { if (!busy()) slash(); };
+
+// ---------- Interaction ----------
+let autoSpin = false;
+const clock = new THREE.Clock();
+const btn = (id, fn) => document.getElementById(id).addEventListener('click', e => { fn(); e.currentTarget.blur(); });
+btn('drawBtn', toggleDraw);
+btn('slashBtn', doSlash);
+btn('waveBtn', () => { if (!busy()) wave(); });
+btn('spinBtn', () => { autoSpin = !autoSpin; });
+addEventListener('keydown', e => {
+  if (e.code === 'KeyR') toggleDraw();
+  if (e.code === 'Space') { e.preventDefault(); doSlash(); }
+});
+setTimeout(() => { if (!busy()) wave(); }, 1500);
+
+// ---------- Animate ----------
+let last = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  const dt = Math.min(t - last, 0.05); last = t;
+
+  // Breathing & head motion
+  torso.scale.y = 1 + Math.sin(t * 2) * 0.012;
+  head.rotation.y = Math.sin(t * 0.5) * 0.25;
+  head.rotation.x = Math.sin(t * 0.8) * 0.04;
+
+  // Arms / body pose from timeline + idle sway
+  updateActions(dt);
+  const sway = Math.sin(t * 2) * 0.03;
+  rightArm.rotation.set(pose.rx, 0, pose.rz - sway);
+  leftArm.rotation.set(pose.lx, 0, pose.lz + sway);
+  torso.rotation.y = pose.ty;
+  hero.position.set(Math.sin(hero.rotation.y) * pose.hz, 0, Math.cos(hero.rotation.y) * pose.hz);
+
+  // Slash trail, wind and blade glow
+  trailLife = Math.max(0, trailLife - dt * 2.5);
+  trailMat.opacity = trailLife * 0.7;
+  trail2Mat.opacity = trailLife;
+  trail.scale.setScalar(1 + (1 - trailLife) * 0.15);
+  windBoost += (1 - windBoost) * Math.min(dt * 2, 1);
+  bladeMat.emissiveIntensity = drawn ? 0.35 + Math.sin(t * 4) * 0.15 : 0.25;
+
+  // Blink
+  const b = t % 4;
+  const eyeY = b < 0.12 ? 0.1 : 1;
+  for (const e of eyes) e.scale.y = eyeY;
+
+  // Wind on scarf & ribbons
+  [...scarfTails, ...ribbonTails].forEach(([p1, p2], i) => {
+    p1.rotation.x = 0.6 + Math.sin(t * 3 + i) * 0.2;
+    p1.rotation.z = Math.sin(t * 2.3 + i) * 0.15;
+    p2.rotation.x = 0.3 + Math.sin(t * 3 + i - 1) * 0.35;
+  });
+
+  if (autoSpin) hero.rotation.y += dt * 0.6;
+
+  // Leaves
+  leafData.forEach((d, i) => {
+    d.p.x += dt * 1.2 * d.sp * windBoost;
+    d.p.y -= dt * 0.4 * d.sp;
+    d.p.z += Math.sin(t + i) * dt * 0.3;
+    if (d.p.y < 0 || d.p.x > 8) d.p.set(-8, rand(1, 6), rand(-8, 8));
+    d.r.x += dt * 2 * d.sp; d.r.y += dt * 1.5;
+    dummy.position.copy(d.p); dummy.rotation.copy(d.r); dummy.scale.setScalar(d.s);
+    dummy.updateMatrix(); leaves.setMatrixAt(i, dummy.matrix);
+  });
+  leaves.instanceMatrix.needsUpdate = true;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
